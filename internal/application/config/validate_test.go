@@ -102,10 +102,63 @@ func TestValidateDayStartsAt(t *testing.T) {
 	}
 }
 
+// Spec: config-management, scenario "cutoff and reminder_at after day start".
+// Both times must be strictly after day_starts_at; the limit moves with it.
+func TestValidateTimesAfterDayStart(t *testing.T) {
+	tests := []struct {
+		name        string
+		dayStartsAt string
+		cutoff      string
+		reminderAt  string
+		wantKey     string // empty means the config is valid
+		wantRule    Rule
+	}{
+		{"defaults", "04:00", "19:00", "", "", 0},
+		{"cutoff after day start", "04:00", "04:30", "", "", 0},
+		{"cutoff before day start", "04:00", "03:30", "", "budget.cutoff", RuleAfterDayStart},
+		{"cutoff equal to day start", "04:00", "04:00", "", "budget.cutoff", RuleAfterDayStart},
+		{"limit follows day start", "06:00", "05:00", "", "budget.cutoff", RuleAfterDayStart},
+		{"cutoff not HH:MM", "04:00", "7pm", "", "budget.cutoff", RuleTimeFormat},
+		{"empty reminder uses the cutoff", "04:00", "19:00", "", "", 0},
+		{"reminder after day start", "04:00", "19:00", "04:30", "", 0},
+		{"reminder before day start", "04:00", "19:00", "03:30", "checkin.reminder_at", RuleAfterDayStart},
+		{"reminder not HH:MM", "04:00", "19:00", "late", "checkin.reminder_at", RuleTimeFormat},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := Defaults()
+			c.General.DayStartsAt = tt.dayStartsAt
+			c.Budget.Cutoff = tt.cutoff
+			c.Checkin.ReminderAt = tt.reminderAt
+
+			err := Validate(c)
+
+			if tt.wantKey == "" {
+				if err != nil {
+					t.Errorf("Validate() = %v, want nil", err)
+				}
+				return
+			}
+
+			var fieldErr FieldError
+			if !errors.As(err, &fieldErr) {
+				t.Fatalf("Validate() = %v, want a FieldError", err)
+			}
+			if fieldErr.Key != tt.wantKey {
+				t.Errorf("Key = %q, want %q", fieldErr.Key, tt.wantKey)
+			}
+			if fieldErr.Rule != tt.wantRule {
+				t.Errorf("Rule = %v, want %v", fieldErr.Rule, tt.wantRule)
+			}
+		})
+	}
+}
+
 // The message is for logs and tests, so it is in English, names the key and
 // explains which rule was broken: each rule has its own message.
 func TestFieldErrorMessage(t *testing.T) {
-	rules := []Rule{RuleOneOf, RuleTimeFormat, RuleRange}
+	rules := []Rule{RuleOneOf, RuleTimeFormat, RuleRange, RuleAfterDayStart}
 	seen := map[string]Rule{}
 
 	for _, rule := range rules {

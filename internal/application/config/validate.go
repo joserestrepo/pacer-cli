@@ -12,9 +12,10 @@ type Rule int
 
 // Validation rules.
 const (
-	RuleOneOf      Rule = iota // the value must be one of a fixed list
-	RuleRange                  // the value is well formed but outside its allowed limits
-	RuleTimeFormat             // the value must be a local time in "HH:MM" form
+	RuleOneOf         Rule = iota // the value must be one of a fixed list
+	RuleRange                     // the value is well formed but outside its allowed limits
+	RuleTimeFormat                // the value must be a local time in "HH:MM" form
+	RuleAfterDayStart             // the time must be later than general.day_starts_at
 )
 
 // FieldError reports that one setting has an invalid value. It carries data
@@ -36,6 +37,8 @@ func (e FieldError) Error() string {
 		return fmt.Sprintf("invalid value for %q: out of the allowed range", e.Key)
 	case RuleTimeFormat:
 		return fmt.Sprintf("invalid value for %q: must be a time in HH:MM format", e.Key)
+	case RuleAfterDayStart:
+		return fmt.Sprintf("invalid value for %q: must be later than general.day_starts_at", e.Key)
 	default:
 		return fmt.Sprintf("invalid value for %q", e.Key)
 	}
@@ -49,6 +52,11 @@ var languages = []string{
 	"es",
 }
 
+// latestDayStart is the latest allowed general.day_starts_at, in minutes after
+// midnight (12:00). A later start would make the morning count as the
+// previous day.
+const latestDayStart = 12 * 60
+
 // Validate checks that every setting in c has an allowed value. It returns
 // nil when c is valid, or a FieldError for the first invalid setting.
 func Validate(c Config) error {
@@ -56,14 +64,48 @@ func Validate(c Config) error {
 	if !isValid {
 		return FieldError{Key: "general.language", Rule: RuleOneOf}
 	}
-	start, err := time.Parse("15:04", c.General.DayStartsAt)
-	if err != nil {
+
+	startMinutes, ok := minutesAfterMidnight(c.General.DayStartsAt)
+	if !ok {
 		return FieldError{Key: "general.day_starts_at", Rule: RuleTimeFormat}
 	}
-	startMinutes := (start.Hour() * 60) + start.Minute()
-	latestStart := 12 * 60
-	if startMinutes > latestStart {
+	if startMinutes > latestDayStart {
 		return FieldError{Key: "general.day_starts_at", Rule: RuleRange}
 	}
+
+	if err := validateAfterDayStart("budget.cutoff", c.Budget.Cutoff, startMinutes); err != nil {
+		return err
+	}
+	// An empty reminder_at means "use the budget cutoff", which was just checked.
+	if c.Checkin.ReminderAt != "" {
+		if err := validateAfterDayStart("checkin.reminder_at", c.Checkin.ReminderAt, startMinutes); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// validateAfterDayStart checks that value is an "HH:MM" time strictly later
+// than the day start, given in minutes after midnight. key names the setting
+// in the returned FieldError.
+func validateAfterDayStart(key, value string, startMinutes int) error {
+	minutes, ok := minutesAfterMidnight(value)
+	if !ok {
+		return FieldError{Key: key, Rule: RuleTimeFormat}
+	}
+	if minutes <= startMinutes {
+		return FieldError{Key: key, Rule: RuleAfterDayStart}
+	}
+	return nil
+}
+
+// minutesAfterMidnight parses an "HH:MM" local time and returns it as minutes
+// after midnight, so times compare as numbers instead of strings. ok is false
+// when hhmm is not a valid time. A one-digit hour such as "4:00" is accepted.
+func minutesAfterMidnight(hhmm string) (minutes int, ok bool) {
+	t, err := time.Parse("15:04", hhmm)
+	if err != nil {
+		return 0, false
+	}
+	return t.Hour()*60 + t.Minute(), true
 }
