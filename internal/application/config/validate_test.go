@@ -174,6 +174,23 @@ func TestValidatePositive(t *testing.T) {
 		{"one second evaluation", "scoring.evaluate_every", func(c *Config) { c.Scoring.EvaluateEvery = time.Second }, false},
 		{"zero evaluation", "scoring.evaluate_every", func(c *Config) { c.Scoring.EvaluateEvery = 0 }, true},
 		{"negative evaluation", "scoring.evaluate_every", func(c *Config) { c.Scoring.EvaluateEvery = -time.Second }, true},
+		// Task 1.4b: beyond the spec's text, zero makes these settings meaningless.
+		{"one second poll", "ingest.poll_interval", func(c *Config) { c.Ingest.PollInterval = time.Second }, false},
+		{"zero poll", "ingest.poll_interval", func(c *Config) { c.Ingest.PollInterval = 0 }, true},
+		{"negative poll", "ingest.poll_interval", func(c *Config) { c.Ingest.PollInterval = -time.Second }, true},
+		{"one second idle gap", "ingest.idle_gap", func(c *Config) { c.Ingest.IdleGap = time.Second }, false},
+		{"zero idle gap", "ingest.idle_gap", func(c *Config) { c.Ingest.IdleGap = 0 }, true},
+		{"negative idle gap", "ingest.idle_gap", func(c *Config) { c.Ingest.IdleGap = -time.Minute }, true},
+		{"one parallel session", "budget.max_parallel", func(c *Config) { c.Budget.MaxParallel = 1 }, false},
+		{"zero parallel sessions", "budget.max_parallel", func(c *Config) { c.Budget.MaxParallel = 0 }, true},
+		{"negative parallel sessions", "budget.max_parallel", func(c *Config) { c.Budget.MaxParallel = -1 }, true},
+		// The minimum must fit in the window too (TestValidateMinBaselineWithinWindow).
+		{"one baseline day", "scoring.baseline_days", func(c *Config) { c.Scoring.BaselineDays = 1; c.Scoring.MinBaselineDays = 1 }, false},
+		{"zero baseline days", "scoring.baseline_days", func(c *Config) { c.Scoring.BaselineDays = 0 }, true},
+		{"negative baseline days", "scoring.baseline_days", func(c *Config) { c.Scoring.BaselineDays = -1 }, true},
+		{"one pair", "validation.min_pairs", func(c *Config) { c.Validation.MinPairs = 1 }, false},
+		{"zero pairs", "validation.min_pairs", func(c *Config) { c.Validation.MinPairs = 0 }, true},
+		{"negative pairs", "validation.min_pairs", func(c *Config) { c.Validation.MinPairs = -1 }, true},
 	}
 
 	for _, tt := range tests {
@@ -204,10 +221,55 @@ func TestValidatePositive(t *testing.T) {
 	}
 }
 
+// The minimum number of active days must fit inside the baseline window:
+// asking for 7 active days out of the last 3 can never be met.
+func TestValidateMinBaselineWithinWindow(t *testing.T) {
+	tests := []struct {
+		name    string
+		window  int
+		minDays int
+		wantErr bool
+	}{
+		{"defaults", 28, 7, false},
+		{"minimum equals window", 7, 7, false},
+		{"minimum of one", 3, 1, false},
+		{"minimum above window", 3, 7, true},
+		{"one day above", 7, 8, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := Defaults()
+			c.Scoring.BaselineDays = tt.window
+			c.Scoring.MinBaselineDays = tt.minDays
+
+			err := Validate(c)
+
+			if !tt.wantErr {
+				if err != nil {
+					t.Errorf("Validate() = %v, want nil", err)
+				}
+				return
+			}
+
+			var fieldErr FieldError
+			if !errors.As(err, &fieldErr) {
+				t.Fatalf("Validate() = %v, want a FieldError", err)
+			}
+			if fieldErr.Key != "scoring.min_baseline_days" {
+				t.Errorf("Key = %q, want %q", fieldErr.Key, "scoring.min_baseline_days")
+			}
+			if fieldErr.Rule != RuleWithinBaseline {
+				t.Errorf("Rule = %v, want RuleWithinBaseline", fieldErr.Rule)
+			}
+		})
+	}
+}
+
 // The message is for logs and tests, so it is in English, names the key and
 // explains which rule was broken: each rule has its own message.
 func TestFieldErrorMessage(t *testing.T) {
-	rules := []Rule{RuleOneOf, RuleTimeFormat, RuleRange, RuleAfterDayStart, RulePositive}
+	rules := []Rule{RuleOneOf, RuleTimeFormat, RuleRange, RuleAfterDayStart, RulePositive, RuleWithinBaseline}
 	seen := map[string]Rule{}
 
 	for _, rule := range rules {

@@ -12,11 +12,12 @@ type Rule int
 
 // Validation rules.
 const (
-	RuleOneOf         Rule = iota // the value must be one of a fixed list
-	RuleRange                     // the value is well formed but outside its allowed limits
-	RuleTimeFormat                // the value must be a local time in "HH:MM" form
-	RuleAfterDayStart             // the time must be later than general.day_starts_at
-	RulePositive                  // the number or duration must be greater than zero
+	RuleOneOf          Rule = iota // the value must be one of a fixed list
+	RuleRange                      // the value is well formed but outside its allowed limits
+	RuleTimeFormat                 // the value must be a local time in "HH:MM" form
+	RuleAfterDayStart              // the time must be later than general.day_starts_at
+	RulePositive                   // the number or duration must be greater than zero
+	RuleWithinBaseline             // the day count must not exceed scoring.baseline_days
 )
 
 // FieldError reports that one setting has an invalid value. It carries data
@@ -42,6 +43,8 @@ func (e FieldError) Error() string {
 		return fmt.Sprintf("invalid value for %q: must be later than general.day_starts_at", e.Key)
 	case RulePositive:
 		return fmt.Sprintf("invalid value for %q: must be greater than zero", e.Key)
+	case RuleWithinBaseline:
+		return fmt.Sprintf("invalid value for %q: must not be greater than scoring.baseline_days", e.Key)
 	default:
 		return fmt.Sprintf("invalid value for %q", e.Key)
 	}
@@ -107,6 +110,7 @@ func Validate(c Config) error {
 		validateLanguage,
 		validateTimes,
 		validatePositives,
+		validateBaseline,
 	)(c)
 }
 
@@ -151,8 +155,13 @@ func validatePositives(c Config) error {
 		value int64 // time.Duration is an int64 count of nanoseconds
 	}{
 		{"budget.active_hours", int64(c.Budget.ActiveHours)},
+		{"budget.max_parallel", int64(c.Budget.MaxParallel)},
 		{"alerts.cooldown", int64(c.Alerts.Cooldown)},
+		{"ingest.poll_interval", int64(c.Ingest.PollInterval)},
+		{"ingest.idle_gap", int64(c.Ingest.IdleGap)},
 		{"scoring.evaluate_every", int64(c.Scoring.EvaluateEvery)},
+		{"scoring.baseline_days", int64(c.Scoring.BaselineDays)},
+		{"validation.min_pairs", int64(c.Validation.MinPairs)},
 	}
 	for _, p := range positives {
 		if p.value <= 0 {
@@ -185,4 +194,14 @@ func minutesAfterMidnight(hhmm string) (minutes int, ok bool) {
 		return 0, false
 	}
 	return t.Hour()*60 + t.Minute(), true
+}
+
+// validateBaseline checks that scoring.min_baseline_days fits inside the
+// baseline window of scoring.baseline_days: the window cannot hold more
+// active days than it has days.
+func validateBaseline(c Config) error {
+	if c.Scoring.MinBaselineDays > c.Scoring.BaselineDays {
+		return FieldError{Key: "scoring.min_baseline_days", Rule: RuleWithinBaseline}
+	}
+	return nil
 }
