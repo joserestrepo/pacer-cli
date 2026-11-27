@@ -47,6 +47,29 @@ func (e FieldError) Error() string {
 	}
 }
 
+// UnknownKeyError reports a setting path that is not in Keys, such as a
+// typo in `pacer config set budget.cutof 18:00`.
+type UnknownKeyError struct {
+	// Key is the path as the user wrote it.
+	Key string
+}
+
+// Error returns an English message for logs and tests. It is not shown to
+// the user.
+func (e UnknownKeyError) Error() string {
+	return fmt.Sprintf("unknown setting %q", e.Key)
+}
+
+// LookupKey returns the Key whose Path is exactly path. The match is case
+// sensitive. It returns an UnknownKeyError when no setting has that path.
+func LookupKey(path string) (Key, error) {
+	i := slices.IndexFunc(Keys, func(k Key) bool { return k.Path == path })
+	if i < 0 {
+		return Key{}, UnknownKeyError{Key: path}
+	}
+	return Keys[i], nil
+}
+
 // languages lists the accepted values of general.language. The match is
 // exact: "ES" is rejected.
 var languages = []string{

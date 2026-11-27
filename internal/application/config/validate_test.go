@@ -244,3 +244,60 @@ func TestAllStopsAtFirstError(t *testing.T) {
 		t.Errorf("ran %q, want %q", got, "a,b")
 	}
 }
+
+// Spec: config-management, "Table of values" (an unknown key is rejected
+// naming the key) and design: `config set` checks the key exists in Keys.
+func TestLookupKey(t *testing.T) {
+	tests := []struct {
+		name     string
+		path     string
+		wantKind Kind
+		wantErr  bool
+	}{
+		{"first key", "general.day_starts_at", KindString, false},
+		{"duration key", "alerts.cooldown", KindDuration, false},
+		{"nested key", "scoring.weights.late", KindFloat, false},
+		{"last key", "validation.min_pairs", KindInt, false},
+		{"unknown key", "foo.bar", 0, true},
+		{"typo", "budget.cutof", 0, true},
+		{"section only", "budget", 0, true},
+		{"wrong case", "Budget.Cutoff", 0, true},
+		{"empty", "", 0, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			key, err := LookupKey(tt.path)
+
+			if !tt.wantErr {
+				if err != nil {
+					t.Fatalf("LookupKey(%q) error = %v, want nil", tt.path, err)
+				}
+				if key.Path != tt.path {
+					t.Errorf("Path = %q, want %q", key.Path, tt.path)
+				}
+				if key.Kind != tt.wantKind {
+					t.Errorf("Kind = %v, want %v", key.Kind, tt.wantKind)
+				}
+				return
+			}
+
+			var unknown UnknownKeyError
+			if !errors.As(err, &unknown) {
+				t.Fatalf("LookupKey(%q) error = %v, want an UnknownKeyError", tt.path, err)
+			}
+			if unknown.Key != tt.path {
+				t.Errorf("Key = %q, want %q", unknown.Key, tt.path)
+			}
+		})
+	}
+}
+
+// The message is for logs and tests: in English and naming the key.
+func TestUnknownKeyErrorMessage(t *testing.T) {
+	msg := UnknownKeyError{Key: "foo.bar"}.Error()
+
+	if !strings.Contains(msg, `"foo.bar"`) {
+		t.Errorf("Error() = %q, want it to contain the quoted key", msg)
+	}
+}
