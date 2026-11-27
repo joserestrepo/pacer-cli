@@ -16,6 +16,7 @@ const (
 	RuleRange                     // the value is well formed but outside its allowed limits
 	RuleTimeFormat                // the value must be a local time in "HH:MM" form
 	RuleAfterDayStart             // the time must be later than general.day_starts_at
+	RulePositive                  // the number or duration must be greater than zero
 )
 
 // FieldError reports that one setting has an invalid value. It carries data
@@ -39,6 +40,8 @@ func (e FieldError) Error() string {
 		return fmt.Sprintf("invalid value for %q: must be a time in HH:MM format", e.Key)
 	case RuleAfterDayStart:
 		return fmt.Sprintf("invalid value for %q: must be later than general.day_starts_at", e.Key)
+	case RulePositive:
+		return fmt.Sprintf("invalid value for %q: must be greater than zero", e.Key)
 	default:
 		return fmt.Sprintf("invalid value for %q", e.Key)
 	}
@@ -57,14 +60,46 @@ var languages = []string{
 // previous day.
 const latestDayStart = 12 * 60
 
+// check validates one aspect of a Config. It returns nil when that aspect is
+// valid, or a FieldError for the first invalid setting it finds.
+type check func(Config) error
+
+// all composes checks into a single check. It runs them in order and stops
+// at the first error, so a Config reports one problem at a time.
+func all(checks ...check) check {
+	return func(c Config) error {
+		for _, ch := range checks {
+			if err := ch(c); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
 // Validate checks that every setting in c has an allowed value. It returns
 // nil when c is valid, or a FieldError for the first invalid setting.
 func Validate(c Config) error {
-	isValid := slices.Contains(languages, c.General.Language)
-	if !isValid {
+	return all(
+		validateLanguage,
+		validateTimes,
+		validatePositives,
+	)(c)
+}
+
+// validateLanguage checks that general.language is one of the accepted
+// values.
+func validateLanguage(c Config) error {
+	if !slices.Contains(languages, c.General.Language) {
 		return FieldError{Key: "general.language", Rule: RuleOneOf}
 	}
+	return nil
+}
 
+// validateTimes checks the local times of the day: general.day_starts_at
+// first, then budget.cutoff and checkin.reminder_at, which must come after
+// it.
+func validateTimes(c Config) error {
 	startMinutes, ok := minutesAfterMidnight(c.General.DayStartsAt)
 	if !ok {
 		return FieldError{Key: "general.day_starts_at", Rule: RuleTimeFormat}
@@ -80,6 +115,25 @@ func Validate(c Config) error {
 	if c.Checkin.ReminderAt != "" {
 		if err := validateAfterDayStart("checkin.reminder_at", c.Checkin.ReminderAt, startMinutes); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// validatePositives checks that the settings listed in its table are greater
+// than zero. To cover a new setting, add one row.
+func validatePositives(c Config) error {
+	positives := []struct {
+		key   string
+		value int64 // time.Duration is an int64 count of nanoseconds
+	}{
+		{"budget.active_hours", int64(c.Budget.ActiveHours)},
+		{"alerts.cooldown", int64(c.Alerts.Cooldown)},
+		{"scoring.evaluate_every", int64(c.Scoring.EvaluateEvery)},
+	}
+	for _, p := range positives {
+		if p.value <= 0 {
+			return FieldError{Key: p.key, Rule: RulePositive}
 		}
 	}
 	return nil

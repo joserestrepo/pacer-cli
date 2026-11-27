@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The defaults must always be a valid configuration.
@@ -155,10 +156,58 @@ func TestValidateTimesAfterDayStart(t *testing.T) {
 	}
 }
 
+// Spec: config-management, "Table of values" (active_hours=-1 is rejected)
+// and design: cooldown and evaluate_every must be positive Go durations.
+func TestValidatePositive(t *testing.T) {
+	tests := []struct {
+		name    string
+		key     string
+		set     func(c *Config)
+		wantErr bool
+	}{
+		{"one active hour", "budget.active_hours", func(c *Config) { c.Budget.ActiveHours = 1 }, false},
+		{"zero active hours", "budget.active_hours", func(c *Config) { c.Budget.ActiveHours = 0 }, true},
+		{"negative active hours", "budget.active_hours", func(c *Config) { c.Budget.ActiveHours = -1 }, true},
+		{"one second cooldown", "alerts.cooldown", func(c *Config) { c.Alerts.Cooldown = time.Second }, false},
+		{"zero cooldown", "alerts.cooldown", func(c *Config) { c.Alerts.Cooldown = 0 }, true},
+		{"negative cooldown", "alerts.cooldown", func(c *Config) { c.Alerts.Cooldown = -time.Minute }, true},
+		{"one second evaluation", "scoring.evaluate_every", func(c *Config) { c.Scoring.EvaluateEvery = time.Second }, false},
+		{"zero evaluation", "scoring.evaluate_every", func(c *Config) { c.Scoring.EvaluateEvery = 0 }, true},
+		{"negative evaluation", "scoring.evaluate_every", func(c *Config) { c.Scoring.EvaluateEvery = -time.Second }, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := Defaults()
+			tt.set(&c)
+
+			err := Validate(c)
+
+			if !tt.wantErr {
+				if err != nil {
+					t.Errorf("Validate() = %v, want nil", err)
+				}
+				return
+			}
+
+			var fieldErr FieldError
+			if !errors.As(err, &fieldErr) {
+				t.Fatalf("Validate() = %v, want a FieldError", err)
+			}
+			if fieldErr.Key != tt.key {
+				t.Errorf("Key = %q, want %q", fieldErr.Key, tt.key)
+			}
+			if fieldErr.Rule != RulePositive {
+				t.Errorf("Rule = %v, want RulePositive", fieldErr.Rule)
+			}
+		})
+	}
+}
+
 // The message is for logs and tests, so it is in English, names the key and
 // explains which rule was broken: each rule has its own message.
 func TestFieldErrorMessage(t *testing.T) {
-	rules := []Rule{RuleOneOf, RuleTimeFormat, RuleRange, RuleAfterDayStart}
+	rules := []Rule{RuleOneOf, RuleTimeFormat, RuleRange, RuleAfterDayStart, RulePositive}
 	seen := map[string]Rule{}
 
 	for _, rule := range rules {
@@ -171,5 +220,27 @@ func TestFieldErrorMessage(t *testing.T) {
 			t.Errorf("rules %v and %v share the message %q", other, rule, msg)
 		}
 		seen[msg] = rule
+	}
+}
+
+// all runs its checks in order and stops at the first error, so later checks
+// never see a Config that already failed.
+func TestAllStopsAtFirstError(t *testing.T) {
+	first := FieldError{Key: "first", Rule: RuleOneOf}
+	var ran []string
+	pass := func(name string) check {
+		return func(Config) error { ran = append(ran, name); return nil }
+	}
+	fail := func(name string, err error) check {
+		return func(Config) error { ran = append(ran, name); return err }
+	}
+
+	err := all(pass("a"), fail("b", first), pass("c"))(Defaults())
+
+	if !errors.Is(err, first) {
+		t.Errorf("all() = %v, want %v", err, first)
+	}
+	if got := strings.Join(ran, ","); got != "a,b" {
+		t.Errorf("ran %q, want %q", got, "a,b")
 	}
 }
